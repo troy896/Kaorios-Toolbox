@@ -13,7 +13,7 @@ on:
         default: "hzzmonetvn/anthias"
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   ANDROID_ALL_VERSION: 17-robolectric-15733970
@@ -214,33 +214,59 @@ jobs:
             src/dist/SHA256SUMS
           if-no-files-found: error
 
-      - name: Upload framework artifacts to tempfile
+      - name: Publish framework outputs to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          echo "### Download Artifacts (tempfile)" >> "$GITHUB_STEP_SUMMARY"
-          echo "| File | Download URL |" >> "$GITHUB_STEP_SUMMARY"
-          echo "|---|---|" >> "$GITHUB_STEP_SUMMARY"
-          uploaded=0
-          # Publish only the framework APK and the extracted DEX. The checksum
-          # files stay in the job log and the GitHub artifact archive.
-          for file in dist/*.apk dist/classes.dex; do
-            if [[ -f "$file" ]]; then
-              fname=$(basename "$file")
-              echo "Uploading $fname to tempfile..."
-              resp=$(curl -s -F "file=@$file" -F "expire=172800" https://tmpfiles.org/api/v1/upload || echo "")
-              url=$(echo "$resp" | jq -r '.data.url // empty')
-              if [[ -n "$url" ]]; then
-                dl_url=$(echo "$url" | sed 's|tmpfiles.org/|tmpfiles.org/dl/|')
-                echo "Artifact $fname: $dl_url"
-                echo "| \`$fname\` | [Download $fname]($dl_url) |" >> "$GITHUB_STEP_SUMMARY"
-                uploaded=$((uploaded + 1))
-              else
-                echo "Failed to upload $fname: $resp"
-                echo "| \`$fname\` | Upload failed |" >> "$GITHUB_STEP_SUMMARY"
-              fi
-            fi
-          done
-          if (( uploaded == 0 )); then
-            echo "::error::Không có file nào trong dist/ được upload"
-            exit 1
+
+          test -f dist/KaoriosFramework-release.apk
+          test -f dist/classes.dex
+          test -f dist/SHA256SUMS.txt
+
+          source_sha="$(git rev-parse HEAD)"
+          short_sha="${source_sha:0:7}"
+          tag="framework-${short_sha}"
+          title="Kaorios Framework DEX (${short_sha})"
+
+          {
+            echo "## Kaorios Framework DEX (${short_sha})"
+            echo
+            echo "- **Source commit:** \`${source_sha}\`"
+            echo "- **Public Toolbox-data:** \`${GITHUB_SHA:-unknown}\`"
+            echo
+            echo "### SHA-256 Checksums"
+            echo '```text'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > "$RUNNER_TEMP/framework-release-notes.md"
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$tag" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$title" \
+              --notes-file "$RUNNER_TEMP/framework-release-notes.md"
+            gh release upload "$tag" \
+              dist/KaoriosFramework-release.apk \
+              dist/classes.dex \
+              dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --clobber
+          else
+            gh release create "$tag" \
+              dist/KaoriosFramework-release.apk \
+              dist/classes.dex \
+              dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$title" \
+              --notes-file "$RUNNER_TEMP/framework-release-notes.md" \
+              --prerelease
           fi
+
+          rel_url="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
+          echo "Published GitHub Release: $rel_url"
+          {
+            echo "### GitHub Release"
+            echo "- [$tag]($rel_url)"
+          } >> "$GITHUB_STEP_SUMMARY"
